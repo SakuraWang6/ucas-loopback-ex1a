@@ -40,6 +40,11 @@ enum PacketDecoder {
 }
 
 private struct Decoder {
+    // HTTP methods use the token grammar in RFC 9110, Section 5.6.2.
+    private static let httpTokenCharacters = Set(
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&'*+-.^_`|~".utf8
+    )
+
     struct NetworkHeader {
         let family: ProtocolFilter
         let source: String
@@ -304,8 +309,9 @@ private struct Decoder {
            let status = Int(fields[1]), (100...599).contains(status) {
             return line
         }
-        let methods: Set<Substring> = ["GET", "POST", "HEAD", "PUT", "DELETE", "OPTIONS", "PATCH", "CONNECT", "TRACE"]
-        if methods.contains(fields[0]), !fields[1].isEmpty, versions.contains(fields[2]) {
+        let method = fields[0]
+        if !method.isEmpty, method.utf8.allSatisfy(Self.httpTokenCharacters.contains),
+           !fields[1].isEmpty, versions.contains(fields[2]) {
             return line
         }
         return nil

@@ -48,6 +48,8 @@ private func hasTestTraffic(_ packets: [Packet], _ first: ProtocolFilter, _ seco
 }
 
 func runSelfTest() throws {
+    try runHTTPDecoderRegression()
+
     let results = CaptureResults()
     let capture = try LiveCapture()
     capture.start(onPacket: results.append, onError: results.record)

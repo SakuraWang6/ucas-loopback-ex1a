@@ -10,7 +10,7 @@ xcrun swiftc -swift-version 5 -O -module-cache-path "$output_dir/module-cache" \
     -I "$source_dir/CLibpcap" \
     "$source_dir/Packet.swift" "$source_dir/Capture.swift" \
     "$source_dir/DemoTraffic.swift" "$source_dir/Interface.swift" \
-    "$source_dir/SelfTest.swift" "$source_dir/main.swift" \
+    "$source_dir/DecoderRegression.swift" "$source_dir/SelfTest.swift" "$source_dir/main.swift" \
     -o "$app/Contents/MacOS/LoopbackScope"
 
 cp "$source_dir/Info.plist" "$app/Contents/Info.plist"
