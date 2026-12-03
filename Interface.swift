@@ -1,15 +1,39 @@
 import AppKit
 import Foundation
 
-private enum Palette {
-    static let header = NSColor(srgbRed: 0.07, green: 0.19, blue: 0.20, alpha: 1)
-    static let accent = NSColor(srgbRed: 0.81, green: 0.91, blue: 0.58, alpha: 1)
-    static let hint = NSColor(srgbRed: 0.73, green: 0.82, blue: 0.78, alpha: 1)
-    static let canvas = NSColor(srgbRed: 0.95, green: 0.97, blue: 0.95, alpha: 1)
-    static let outline = NSColor(srgbRed: 0.82, green: 0.87, blue: 0.84, alpha: 1)
-    static let green = NSColor(srgbRed: 0.12, green: 0.37, blue: 0.29, alpha: 1)
-    static let gray = NSColor(srgbRed: 0.32, green: 0.39, blue: 0.37, alpha: 1)
-    static let red = NSColor(srgbRed: 0.61, green: 0.22, blue: 0.17, alpha: 1)
+private final class WorkSurface: NSView {
+    private let outlined: Bool
+
+    init(outlined: Bool = false) {
+        self.outlined = outlined
+        super.init(frame: .zero)
+        if outlined {
+            wantsLayer = true
+            layer?.cornerRadius = 8
+            layer?.masksToBounds = true
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Use init(outlined:)") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if outlined {
+            let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+            NSColor.controlBackgroundColor.setFill()
+            outline.fill()
+            NSColor.separatorColor.setStroke()
+            outline.stroke()
+        } else {
+            NSColor.windowBackgroundColor.setFill()
+            dirtyRect.fill()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 }
 
 private final class CaptureInbox {
@@ -52,22 +76,31 @@ private final class CaptureInbox {
     }
 }
 
+private final class PacketRowView: NSTableRowView {
+    override func drawSelection(in dirtyRect: NSRect) {
+        let background = isEmphasized
+            ? NSColor.selectedContentBackgroundColor
+            : NSColor.unemphasizedSelectedContentBackgroundColor
+        background.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 1), xRadius: 4, yRadius: 4).fill()
+    }
+}
+
 private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
     private struct Entry {
         let number: Int
         let packet: Packet
     }
 
-    private let startButton = NSButton(title: "开始抓包", target: nil, action: nil)
+    private let captureButton = NSButton(title: "开始抓包", target: nil, action: nil)
     private let demoButton = NSButton(title: "生成测试流量", target: nil, action: nil)
-    private let stopButton = NSButton(title: "停止", target: nil, action: nil)
     private let clearButton = NSButton(title: "清空", target: nil, action: nil)
-    private let focusButton = NSButton(title: "追踪选中 TCP 流", target: nil, action: nil)
-    private let resetButton = NSButton(title: "退出流追踪", target: nil, action: nil)
+    private let flowButton = NSButton(title: "追踪选中 TCP 流", target: nil, action: nil)
     private let filterPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let table = NSTableView()
     private let details = NSTextView()
     private let bytes = NSTextView()
+    private let statusIcon = NSImageView()
     private let status = NSTextField(labelWithString: "")
     private let count = NSTextField(labelWithString: "")
     private let flowLabel = NSTextField(labelWithString: "")
@@ -89,10 +122,10 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
 
     private let logLimit = 1_500
     private let columns: [(id: String, title: String, width: CGFloat)] = [
-        ("number", "序号", 58), ("time", "时间", 116),
-        ("source", "源端点", 150), ("destination", "目的端点", 150),
-        ("protocol", "协议", 78), ("length", "字节", 65),
-        ("summary", "摘要", 358)
+        ("number", "序号", 54), ("time", "时间", 108),
+        ("source", "源端点", 146), ("destination", "目的端点", 146),
+        ("protocol", "协议", 76), ("length", "字节", 60),
+        ("summary", "摘要", 310)
     ]
 
     private var filter: ProtocolFilter {
@@ -107,15 +140,16 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
             defer: false
         )
         super.init(window: window)
-        window.title = "实验 1A · 回环数据包分析器"
-        window.appearance = NSAppearance(named: .aqua)
-        window.contentMinSize = NSSize(width: 920, height: 680)
+        window.title = "回环数据包分析器"
+        window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .line
+        window.contentMinSize = NSSize(width: 920, height: 640)
         window.tabbingMode = .disallowed
         window.center()
         clock.locale = Locale(identifier: "en_US_POSIX")
         clock.dateFormat = "HH:mm:ss.SSS"
         configureInterface(window)
-        setStatus("就绪", color: Palette.gray)
+        setStatus("就绪")
         refreshRows()
     }
 
@@ -123,114 +157,108 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
     private func configureInterface(_ window: NSWindow) {
-        let root = NSView()
-        root.wantsLayer = true
-        root.layer?.backgroundColor = Palette.canvas.cgColor
+        let root = WorkSurface()
         window.contentView = root
 
-        let header = NSView()
-        header.wantsLayer = true
-        header.layer?.backgroundColor = Palette.header.cgColor
-        let title = label("回环数据包分析器", size: 29, weight: .semibold, color: .white)
-        let context = label("macOS 回环接口 lo0  ·  本机测试流量", size: 13, color: Palette.hint)
-        let port = label("TCP / UDP \(LiveCapture.demoPort)", size: 14, weight: .semibold, color: Palette.accent)
-        port.font = .monospacedSystemFont(ofSize: 14, weight: .semibold)
-        let headerBody = NSStackView(views: [title, context])
-        headerBody.orientation = .vertical
-        headerBody.alignment = .leading
-        headerBody.spacing = 5
-        let headerRow = NSStackView(views: [headerBody, NSView(), port])
-        headerRow.orientation = .horizontal
-        headerRow.alignment = .centerY
-        headerRow.spacing = 20
-        pin(headerRow, in: header, horizontal: 22, vertical: 17)
-
-        configure(startButton, action: #selector(startCapture))
-        startButton.keyEquivalent = "\r"
+        configure(captureButton, action: #selector(toggleCapture))
+        captureButton.keyEquivalent = "\r"
+        captureButton.imagePosition = .imageLeading
+        captureButton.widthAnchor.constraint(equalToConstant: 112).isActive = true
         configure(demoButton, action: #selector(generateTraffic))
-        configure(stopButton, action: #selector(stopCapture))
         configure(clearButton, action: #selector(clearLog))
-        configure(focusButton, action: #selector(focusFlow))
-        configure(resetButton, action: #selector(resetFlow))
+        configure(flowButton, action: #selector(toggleFlow))
+        flowButton.widthAnchor.constraint(equalToConstant: 136).isActive = true
         filterPicker.addItems(withTitles: ProtocolFilter.allCases.map(\.rawValue))
         filterPicker.target = self
         filterPicker.action = #selector(changeFilter)
         filterPicker.setAccessibilityLabel("协议过滤")
-        filterPicker.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        filterPicker.widthAnchor.constraint(equalToConstant: 90).isActive = true
 
-        flowLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        flowLabel.textColor = Palette.green
-        flowLabel.lineBreakMode = .byTruncatingMiddle
-        flowLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let controls = NSStackView(views: [
-            startButton, demoButton, stopButton, clearButton, NSView(),
-            label("协议", size: 12, weight: .semibold), filterPicker, focusButton, resetButton
-        ])
-        controls.alignment = .centerY
-        controls.spacing = 8
-        controls.setCustomSpacing(14, after: clearButton)
+        let title = label("回环数据包分析器", size: 23, weight: .semibold)
+        let context = label("lo0   ·   TCP / UDP \(LiveCapture.demoPort)", size: 12, color: .secondaryLabelColor)
+        context.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        context.setAccessibilityLabel("回环接口 lo0，演示端口 \(LiveCapture.demoPort)")
+        let identity = NSStackView(views: [title, context])
+        identity.orientation = .vertical
+        identity.alignment = .leading
+        identity.spacing = 3
+        let symbol = NSImageView()
+        symbol.image = NSImage(systemSymbolName: "waveform.path", accessibilityDescription: nil)
+        symbol.contentTintColor = .controlAccentColor
+        symbol.symbolConfiguration = .init(pointSize: 26, weight: .medium)
+        symbol.widthAnchor.constraint(equalToConstant: 32).isActive = true
+
+        let captureBar = NSStackView(views: [symbol, identity, NSView(), demoButton, captureButton])
+        captureBar.alignment = .centerY
+        captureBar.spacing = 12
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
+
+        statusIcon.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
+        statusIcon.symbolConfiguration = .init(pointSize: 7, weight: .regular)
+        statusIcon.widthAnchor.constraint(equalToConstant: 8).isActive = true
         status.font = .systemFont(ofSize: 12, weight: .medium)
         status.lineBreakMode = .byTruncatingTail
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let connection = NSStackView(views: [statusIcon, status])
+        connection.alignment = .centerY
+        connection.spacing = 7
+
+        let filterBar = NSStackView(views: [
+            connection, NSView(), label("协议", size: 12, color: .secondaryLabelColor),
+            filterPicker, flowButton, clearButton
+        ])
+        filterBar.alignment = .centerY
+        filterBar.spacing = 8
+        filterBar.setCustomSpacing(14, after: filterPicker)
+
         count.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        count.textColor = Palette.gray
-        count.alignment = .right
-        let statusRow = NSStackView(views: [status, flowLabel, NSView(), count])
-        statusRow.alignment = .centerY
-        statusRow.spacing = 14
+        count.textColor = .secondaryLabelColor
+        count.setContentCompressionResistancePriority(.required, for: .horizontal)
+        flowLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        flowLabel.textColor = .secondaryLabelColor
+        flowLabel.lineBreakMode = .byTruncatingMiddle
+        flowLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let packetFooter = NSStackView(views: [count, NSView(), flowLabel])
+        packetFooter.alignment = .centerY
+        packetFooter.spacing = 12
 
         let packetTable = makeTable()
-        let detailView = makeInspector(
-            title: "报文详情",
-            subtitle: "链路层、网络层与上层协议字段",
-            text: details
-        )
-        let hexView = makeInspector(
-            title: "原始字节",
-            subtitle: "偏移、十六进制与可打印字符",
-            text: bytes
-        )
+        let detailView = makeInspector(title: "报文详情", text: details, wraps: true)
+        let hexView = makeInspector(title: "原始字节", text: bytes, wraps: false)
         let inspector = NSStackView(views: [detailView, hexView])
         inspector.orientation = .horizontal
         inspector.distribution = .fill
         inspector.alignment = .top
         inspector.spacing = 12
         NSLayoutConstraint.activate([
-            detailView.widthAnchor.constraint(equalTo: hexView.widthAnchor, multiplier: 0.88),
+            detailView.widthAnchor.constraint(equalTo: hexView.widthAnchor, multiplier: 0.83),
             detailView.heightAnchor.constraint(equalTo: inspector.heightAnchor),
             hexView.heightAnchor.constraint(equalTo: inspector.heightAnchor)
         ])
-        let workspace = NSView()
-        for view in [controls, statusRow, packetTable, inspector] {
+        for view in [captureBar, divider, filterBar, packetTable, packetFooter, inspector] {
             view.translatesAutoresizingMaskIntoConstraints = false
-            workspace.addSubview(view)
+            root.addSubview(view)
             NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: workspace.leadingAnchor, constant: 20),
-                view.trailingAnchor.constraint(equalTo: workspace.trailingAnchor, constant: -20)
+                view.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+                view.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20)
             ])
         }
-        header.translatesAutoresizingMaskIntoConstraints = false
-        workspace.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(header)
-        root.addSubview(workspace)
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: root.topAnchor),
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            workspace.topAnchor.constraint(equalTo: header.bottomAnchor),
-            workspace.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            workspace.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            workspace.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            controls.topAnchor.constraint(equalTo: workspace.topAnchor, constant: 14),
-            statusRow.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 9),
-            statusRow.heightAnchor.constraint(equalToConstant: 18),
-            packetTable.topAnchor.constraint(equalTo: statusRow.bottomAnchor, constant: 8),
-            packetTable.heightAnchor.constraint(greaterThanOrEqualToConstant: 242),
-            inspector.topAnchor.constraint(equalTo: packetTable.bottomAnchor, constant: 12),
-            inspector.bottomAnchor.constraint(equalTo: workspace.bottomAnchor, constant: -18),
-            inspector.heightAnchor.constraint(equalTo: workspace.heightAnchor, multiplier: 0.40)
+            captureBar.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
+            divider.topAnchor.constraint(equalTo: captureBar.bottomAnchor, constant: 14),
+            filterBar.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 9),
+            packetTable.topAnchor.constraint(equalTo: filterBar.bottomAnchor, constant: 8),
+            packetTable.heightAnchor.constraint(greaterThanOrEqualToConstant: 212),
+            packetFooter.topAnchor.constraint(equalTo: packetTable.bottomAnchor, constant: 8),
+            packetFooter.heightAnchor.constraint(equalToConstant: 18),
+            inspector.topAnchor.constraint(equalTo: packetFooter.bottomAnchor, constant: 10),
+            inspector.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18),
+            inspector.heightAnchor.constraint(equalTo: root.heightAnchor, multiplier: 0.36)
         ])
-        window.initialFirstResponder = startButton
+        window.initialFirstResponder = table
     }
 
     private func configure(_ button: NSButton, action: Selector) {
@@ -244,7 +272,7 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         _ value: String,
         size: CGFloat,
         weight: NSFont.Weight = .regular,
-        color: NSColor = Palette.header
+        color: NSColor = .labelColor
     ) -> NSTextField {
         let field = NSTextField(labelWithString: value)
         field.font = .systemFont(ofSize: size, weight: weight)
@@ -263,21 +291,10 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         ])
     }
 
-    private func card() -> NSView {
-        let view = NSView()
-        view.wantsLayer = true
-        view.layer?.backgroundColor = NSColor.white.cgColor
-        view.layer?.borderColor = Palette.outline.cgColor
-        view.layer?.borderWidth = 1
-        view.layer?.cornerRadius = 8
-        view.layer?.masksToBounds = true
-        return view
-    }
-
     private func makeTable() -> NSView {
         table.style = .plain
         table.headerView = NSTableHeaderView()
-        table.rowHeight = 24
+        table.rowHeight = 25
         table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = false
         table.allowsColumnReordering = false
@@ -288,11 +305,11 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         for spec in columns {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(spec.id))
             column.title = spec.title
-            column.minWidth = spec.id == "summary" ? 102 : spec.width
+            column.minWidth = spec.id == "summary" ? 130 : spec.width
             column.width = spec.width
             table.addTableColumn(column)
         }
-        let container = card()
+        let container = WorkSurface(outlined: true)
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
@@ -300,7 +317,7 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         scroll.autohidesScrollers = true
         pin(scroll, in: container, horizontal: 1, vertical: 1)
         emptyLabel.font = .systemFont(ofSize: 14, weight: .medium)
-        emptyLabel.textColor = Palette.gray
+        emptyLabel.textColor = .secondaryLabelColor
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(emptyLabel)
         NSLayoutConstraint.activate([
@@ -310,19 +327,16 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         return container
     }
 
-    private func makeInspector(title: String, subtitle: String, text: NSTextView) -> NSView {
-        let container = card()
-        let titleLabel = label(title, size: 14, weight: .semibold)
-        let subtitleLabel = label(subtitle, size: 11, color: Palette.gray)
-        let header = NSStackView(views: [titleLabel, NSView(), subtitleLabel])
-        header.alignment = .centerY
-        header.spacing = 10
+    private func makeInspector(title: String, text: NSTextView, wraps: Bool) -> NSView {
+        let container = WorkSurface(outlined: true)
+        let header = label(title, size: 13, weight: .semibold)
         header.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(header)
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = !wraps
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         container.addSubview(scroll)
@@ -330,13 +344,21 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         text.isRichText = false
         text.isSelectable = true
         text.isVerticallyResizable = true
-        text.autoresizingMask = [.width]
-        text.textContainer?.widthTracksTextView = true
+        text.isHorizontallyResizable = !wraps
+        text.autoresizingMask = wraps ? [.width] : []
+        text.textContainer?.widthTracksTextView = wraps
         text.textContainerInset = NSSize(width: 9, height: 6)
         text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        text.textColor = Palette.header
+        text.textColor = .labelColor
         text.drawsBackground = false
         text.setAccessibilityLabel(title)
+        if !wraps {
+            // The byte and character columns stay aligned at any window size.
+            text.textContainer?.containerSize = NSSize(width: 10_000, height: 10_000)
+            text.maxSize = NSSize(width: 10_000, height: 10_000)
+            text.minSize = NSSize(width: 512, height: 0)
+            text.setFrameSize(NSSize(width: 512, height: 0))
+        }
         scroll.documentView = text
 
         NSLayoutConstraint.activate([
@@ -351,10 +373,18 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         return container
     }
 
-    private func setStatus(_ message: String, color: NSColor = Palette.gray) {
+    private func setStatus(_ message: String, color: NSColor = .secondaryLabelColor) {
         status.stringValue = message
         status.toolTip = message
-        status.textColor = color
+        statusIcon.contentTintColor = color
+    }
+
+    @objc private func toggleCapture() {
+        if capture == nil {
+            startCapture()
+        } else {
+            stopCapture()
+        }
     }
 
     @objc private func startCapture() {
@@ -375,10 +405,10 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
             timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
                 self?.collectPackets()
             }
-            setStatus("正在抓包 · lo0", color: Palette.green)
+            setStatus("正在抓包", color: .systemGreen)
             updateControls()
         } catch {
-            setStatus("抓包启动失败 · \(error.localizedDescription)", color: Palette.red)
+            setStatus("抓包启动失败 · \(error.localizedDescription)", color: .systemRed)
             demoFailure = error.localizedDescription
         }
     }
@@ -395,7 +425,7 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         capture = nil
         collectPackets()
         inbox = nil
-        setStatus(message, color: failed ? Palette.red : Palette.gray)
+        setStatus(message, color: failed ? .systemRed : .secondaryLabelColor)
         updateControls()
     }
 
@@ -403,7 +433,7 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         guard capture != nil, !generating else { return }
         demoFailure = nil
         generating = true
-        setStatus("正在生成本机测试流量", color: Palette.green)
+        setStatus("正在生成本机测试流量", color: .systemGreen)
         updateControls()
         let session = inbox
         DispatchQueue.global(qos: .userInitiated).async { [weak self, weak session] in
@@ -421,9 +451,9 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
                 guard let session, self.inbox === session else { return }
                 self.demoFailure = failure
                 if let failure {
-                    self.setStatus("测试流量失败 · \(failure)", color: Palette.red)
+                    self.setStatus("测试流量失败 · \(failure)", color: .systemRed)
                 } else {
-                    self.setStatus("正在抓包 · 测试流量已发送", color: Palette.green)
+                    self.setStatus("正在抓包 · 测试流量已发送", color: .systemGreen)
                 }
             }
         }
@@ -459,6 +489,14 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
     }
 
     @objc private func changeFilter() { refreshRows() }
+
+    @objc private func toggleFlow() {
+        if flowKey == nil {
+            focusFlow()
+        } else {
+            resetFlow()
+        }
+    }
 
     @objc private func focusFlow() {
         guard let selected = selectedEntry, let key = selected.packet.flowKey else { return }
@@ -496,19 +534,27 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         emptyLabel.stringValue = entries.isEmpty
             ? "开始抓包后，点击“生成测试流量”查看本机报文。"
             : "当前条件下没有匹配报文。"
-        let lost = dropped == 0 ? "" : "  ·  队列溢出 \(dropped)"
-        count.stringValue = "显示 \(visible.count)  /  保留 \(entries.count)  ·  接收 \(nextNumber - 1)\(lost)"
+        var totals = visible.count == entries.count
+            ? "\(entries.count) 条报文"
+            : "显示 \(visible.count) / 保留 \(entries.count)"
+        if nextNumber - 1 > entries.count { totals += "  ·  接收 \(nextNumber - 1)" }
+        if dropped > 0 { totals += "  ·  队列溢出 \(dropped)" }
+        count.stringValue = totals
         flowLabel.stringValue = flowKey.map { "TCP 流 · \($0)" } ?? ""
         updateSelection()
     }
 
     private func updateControls() {
-        startButton.isEnabled = capture == nil
-        demoButton.isEnabled = capture != nil && !generating
-        stopButton.isEnabled = capture != nil
+        let capturing = capture != nil
+        captureButton.title = capturing ? "停止" : "开始抓包"
+        captureButton.image = NSImage(
+            systemSymbolName: capturing ? "stop.fill" : "play.fill",
+            accessibilityDescription: nil
+        )
+        demoButton.isEnabled = capturing && !generating
         clearButton.isEnabled = !entries.isEmpty
-        focusButton.isEnabled = selectedEntry?.packet.flowKey != nil && flowKey == nil
-        resetButton.isEnabled = flowKey != nil
+        flowButton.title = flowKey == nil ? "追踪选中 TCP 流" : "退出流追踪"
+        flowButton.isEnabled = flowKey != nil || selectedEntry?.packet.flowKey != nil
     }
 
     private func updateSelection() {
@@ -544,6 +590,14 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
 
     func numberOfRows(in tableView: NSTableView) -> Int { visible.count }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let identifier = NSUserInterfaceItemIdentifier("packet-row")
+        let view = tableView.makeView(withIdentifier: identifier, owner: self) as? PacketRowView
+            ?? PacketRowView(frame: .zero)
+        view.identifier = identifier
+        return view
+    }
+
     func tableViewSelectionDidChange(_ notification: Notification) {
         if !refreshingRows {
             updateSelection()
@@ -573,8 +627,14 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         let cell = NSTableCellView()
         cell.identifier = identifier
         let field = NSTextField(labelWithString: value)
-        field.font = identifier.rawValue == "summary"
-            ? .systemFont(ofSize: 12) : .monospacedSystemFont(ofSize: 11, weight: .regular)
+        switch identifier.rawValue {
+        case "summary":
+            field.font = .systemFont(ofSize: 12)
+        case "protocol":
+            field.font = .monospacedSystemFont(ofSize: 11, weight: .semibold)
+        default:
+            field.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        }
         field.lineBreakMode = .byTruncatingTail
         cell.textField = field
         field.translatesAutoresizingMaskIntoConstraints = false
@@ -646,6 +706,9 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
             try snapshot("05-udp", in: folder)
             try showDemoFilter(.icmp)
             try snapshot("06-icmp", in: folder)
+            try showDemoFilter(.tcp)
+            try showDemoFilter(.ipv4)
+            try showDemoFilter(.ipv6)
             try showDemoFilter(.all)
             stopCapture()
             try snapshot("07-stopped", in: folder)
@@ -666,7 +729,8 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         }
         filterPicker.selectItem(at: index)
         changeFilter()
-        guard !visible.isEmpty, visible.allSatisfy({ $0.packet.matches(filter) }) else {
+        let expected = entries.filter { $0.packet.matches(filter) }.count
+        guard expected > 0, visible.count == expected, visible.allSatisfy({ $0.packet.matches(filter) }) else {
             throw DemoError("\(filter.rawValue) 视图未显示匹配结果。")
         }
         if selectedEntry == nil {
