@@ -115,6 +115,7 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
     private var nextNumber = 1
     private var dropped = 0
     private var flowKey: String?
+    private var filterBeforeFlow: ProtocolFilter?
     private var generating = false
     private var demoFailure: String?
     private var refreshingRows = false
@@ -483,12 +484,14 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
         entries.removeAll(keepingCapacity: true)
         nextNumber = 1
         dropped = 0
-        flowKey = nil
         table.deselectAll(nil)
-        refreshRows()
+        resetFlow()
     }
 
-    @objc private func changeFilter() { refreshRows() }
+    @objc private func changeFilter() {
+        filterBeforeFlow = nil
+        refreshRows()
+    }
 
     @objc private func toggleFlow() {
         if flowKey == nil {
@@ -499,7 +502,8 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
     }
 
     @objc private func focusFlow() {
-        guard let selected = selectedEntry, let key = selected.packet.flowKey else { return }
+        guard flowKey == nil, let key = selectedEntry?.packet.flowKey else { return }
+        filterBeforeFlow = filter
         flowKey = key
         filterPicker.selectItem(at: 0)
         refreshRows()
@@ -507,6 +511,11 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
 
     @objc private func resetFlow() {
         flowKey = nil
+        if let previousFilter = filterBeforeFlow,
+           let index = ProtocolFilter.allCases.firstIndex(of: previousFilter) {
+            filterPicker.selectItem(at: index)
+        }
+        filterBeforeFlow = nil
         refreshRows()
     }
 
@@ -702,6 +711,16 @@ private final class CaptureWindow: NSWindowController, NSTableViewDataSource, NS
             }
             try snapshot("04-flow", in: folder)
             resetFlow()
+            guard filter == .http else {
+                throw DemoError("退出 TCP 流后丢失了进入前的 HTTP 过滤。")
+            }
+            focusFlow()
+            filterPicker.selectItem(withTitle: ProtocolFilter.tcp.rawValue)
+            changeFilter()
+            resetFlow()
+            guard filter == .tcp else {
+                throw DemoError("退出 TCP 流后覆盖了用户重新选择的过滤项。")
+            }
             try showDemoFilter(.udp)
             try snapshot("05-udp", in: folder)
             try showDemoFilter(.icmp)
