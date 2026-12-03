@@ -12,8 +12,8 @@ private struct CaptureError: LocalizedError {
 final class LiveCapture {
     static let demoPort: UInt16 = 48191
 
-    private let lock = NSLock()
     private let queue = DispatchQueue(label: "edu.ucas.ex1a.capture", qos: .userInitiated)
+    private let queueKey = DispatchSpecificKey<Bool>()
     private let linkType: Int32
     private var handle: OpaquePointer?
     private var timer: DispatchSourceTimer?
@@ -52,45 +52,56 @@ final class LiveCapture {
 
         linkType = pcap_datalink(capture)
         handle = capture
+        queue.setSpecific(key: queueKey, value: true)
         keepHandle = true
     }
 
     deinit { stop() }
 
     func start(onPacket: @escaping (CapturedFrame) -> Void, onError: @escaping (String) -> Void) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard handle != nil, timer == nil else { return }
+        onCaptureQueue {
+            guard handle != nil, timer == nil else { return }
 
-        let reader = DispatchSource.makeTimerSource(queue: queue)
-        reader.schedule(deadline: .now(), repeating: .milliseconds(25), leeway: .milliseconds(5))
-        reader.setEventHandler { [weak self] in
-            guard let self else { return }
-            let (frames, error) = self.readBatch()
-            frames.forEach(onPacket)
-            if let error {
-                self.stop()
-                onError(error)
+            let reader = DispatchSource.makeTimerSource(queue: queue)
+            reader.schedule(deadline: .now(), repeating: .milliseconds(25), leeway: .milliseconds(5))
+            reader.setEventHandler { [weak self] in
+                guard let self else { return }
+                let (frames, error) = self.readBatch()
+                for frame in frames {
+                    guard self.handle != nil else { return }
+                    onPacket(frame)
+                }
+                if let error, self.handle != nil {
+                    self.stop()
+                    onError(error)
+                }
             }
+            timer = reader
+            reader.resume()
         }
-        timer = reader
-        reader.resume()
     }
 
+    // Keep delivery and teardown on one queue so callers can drain their inbox after stop returns.
     func stop() {
-        lock.lock()
-        defer { lock.unlock() }
-        timer?.cancel()
-        timer = nil
-        if let handle {
-            pcap_close(handle)
-            self.handle = nil
+        onCaptureQueue {
+            timer?.cancel()
+            timer = nil
+            if let handle {
+                pcap_close(handle)
+                self.handle = nil
+            }
+        }
+    }
+
+    private func onCaptureQueue(_ action: () -> Void) {
+        if DispatchQueue.getSpecific(key: queueKey) == true {
+            action()
+        } else {
+            queue.sync(execute: action)
         }
     }
 
     private func readBatch() -> ([CapturedFrame], String?) {
-        lock.lock()
-        defer { lock.unlock() }
         guard let handle else { return ([], nil) }
 
         var frames: [CapturedFrame] = []
