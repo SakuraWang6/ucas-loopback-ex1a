@@ -14,4 +14,5 @@ xcrun swiftc -swift-version 5 -O -module-cache-path "$output_dir/module-cache" \
     -o "$app/Contents/MacOS/LoopbackScope"
 
 cp "$source_dir/Info.plist" "$app/Contents/Info.plist"
+/usr/bin/codesign --force --sign - "$app"
 printf '%s\n' "$app"
